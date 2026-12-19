@@ -46,13 +46,64 @@ function openGift(html){
 }
 const progress=document.getElementById('progress')
 let payload=null,pending=null,attempt=0
+const version='667b2421cfbc3579933cca262ddc06dbcbe62ecc21c1486cf24e348779a4b99e'
+const dbName='winter-post:'+location.pathname.replace(/index\.html$/,'')
+function storage(write,data){
+ return new Promise(resolve=>{
+  let db,done=false
+  function finish(value){if(db)db.close();if(done)return;done=true;clearTimeout(timer);resolve(value)}
+  const timer=setTimeout(()=>finish(null),1800)
+  try{
+   const req=indexedDB.open(dbName,1)
+   req.onupgradeneeded=()=>req.result.createObjectStore('letters')
+   req.onerror=req.onblocked=()=>finish(null)
+   req.onsuccess=()=>{
+    db=req.result
+    if(done){db.close();return}
+    try{
+     const tx=db.transaction('letters',write?'readwrite':'readonly')
+     const store=tx.objectStore('letters')
+     const job=write?store.put({version,data},'current'):store.get('current')
+     tx.onabort=tx.onerror=()=>finish(null)
+     tx.oncomplete=()=>finish(write?true:job.result)
+    }catch(e){finish(null)}
+   }
+  }catch(e){finish(null)}
+ })
+}
+async function intact(data){
+ if(!data||data.byteLength!==4569322)return false
+ const bytes=new Uint8Array(await crypto.subtle.digest('SHA-256',data))
+ return Array.from(bytes,b=>('0'+b.toString(16)).slice(-2)).join('')===version
+}
+async function receive(){
+ if(!window.crypto||!window.crypto.subtle)throw Error('请在手机浏览器中打开 HTTPS 链接')
+ progress.textContent='正在查收本地来信……'
+ const saved=await storage(false)
+ if(saved&&saved.version===version){
+  try{
+   if(await intact(saved.data)){
+    progress.textContent='已从本机读取来信'
+    return saved.data
+   }
+  }catch(e){}
+ }
+ const data=await download()
+ if(!await intact(data))throw Error('来信版本不匹配，请刷新后重试')
+ const stored=await storage(true,data)
+ progress.textContent=stored?'来信已送达，已缓存在本机':'来信已送达，本次未能保存缓存'
+ return data
+}
 function load(){
  if(payload)return Promise.resolve(payload)
- if(pending)return pending
+ if(!pending)pending=receive().then(data=>{payload=data;return data}).catch(err=>{pending=null;progress.textContent=err.message;return null})
+ return pending
+}
+function download(){
  const req=new XMLHttpRequest()
  const url='letter.bin?v=cef60bb72d90'+(attempt++?'&r='+Date.now():'')
  progress.textContent='正在连接冬日邮局……'
- pending=new Promise((resolve,reject)=>{
+ return new Promise((resolve,reject)=>{
   req.open('GET',url,true)
   req.responseType='arraybuffer'
   let timer
@@ -66,12 +117,11 @@ function load(){
    clearTimeout(timer)
    if(req.status===404)return fail('找不到来信文件（404），请确认 letter.bin 已上传')
    if(req.status!==200||!req.response||req.response.byteLength!==4569322)return fail('下载不完整，请重试')
-   payload=req.response;progress.textContent='来信已送达';resolve(payload)
+   resolve(req.response)
   }
   req.onerror=req.onabort=req.ontimeout=()=>fail('网络连接中断，请切换网络或重试')
   watch();req.send()
- }).catch(err=>{pending=null;progress.textContent=err.message;return null})
- return pending
+ })
 }
 async function unlock(){
  if(btn.disabled)return
